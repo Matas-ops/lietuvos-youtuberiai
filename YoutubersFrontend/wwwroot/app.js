@@ -2,10 +2,20 @@
 const nameCollator =
     new Intl.Collator("lt", { sensitivity: "base", numeric: true });
 
+const SORTS = ["name", "name-desc", "upload", "upload-asc"];
+const SORT_STORAGE_KEY = "channelSort";
+
+const relativeTime =
+    new Intl.RelativeTimeFormat("lt", { numeric: "auto" });
+
+const dateFormat =
+    new Intl.DateTimeFormat("lt", { dateStyle: "long", timeStyle: "short" });
+
 const state = {
     channels: [],
     search: "",
     selectedTags: new Set(),
+    sort: loadSort(),
     loaded: false
 };
 
@@ -42,6 +52,73 @@ function pluralLt(count, one, few, many) {
     return many;
 }
 
+// the last chosen sort is remembered in this browser
+function loadSort() {
+    try {
+        const saved = localStorage.getItem(SORT_STORAGE_KEY);
+
+        if (SORTS.includes(saved))
+            return saved;
+    } catch {
+    }
+
+    return "name";
+}
+
+function saveSort(sort) {
+    try {
+        localStorage.setItem(SORT_STORAGE_KEY, sort);
+    } catch {
+    }
+}
+
+// milliseconds, or null when the channel has no known upload
+function uploadTime(channel) {
+    const time = channel.lastUploadAt ? Date.parse(channel.lastUploadAt) : NaN;
+
+    return Number.isNaN(time) ? null : time;
+}
+
+// "prieš 3 dienas", "vakar", "prieš 2 mėnesius"
+function formatRelative(time) {
+    const seconds = Math.round((time - Date.now()) / 1000);
+
+    const units = [
+        ["year", 365 * 24 * 3600],
+        ["month", 30 * 24 * 3600],
+        ["week", 7 * 24 * 3600],
+        ["day", 24 * 3600],
+        ["hour", 3600],
+        ["minute", 60]
+    ];
+
+    for (const [unit, size] of units)
+        if (Math.abs(seconds) >= size)
+            return relativeTime.format(Math.round(seconds / size), unit);
+
+    return relativeTime.format(0, "minute");
+}
+
+function compareChannels(a, b) {
+
+    const byName = nameCollator.compare(a.name, b.name);
+
+    if (state.sort === "name")
+        return byName;
+
+    if (state.sort === "name-desc")
+        return -byName;
+
+    const timeA = uploadTime(a);
+    const timeB = uploadTime(b);
+
+    // channels without a known upload always go last, by name
+    if (timeA === null || timeB === null)
+        return (timeA === null) - (timeB === null) || byName;
+
+    return (state.sort === "upload" ? timeB - timeA : timeA - timeB) || byName;
+}
+
 // ---------- data ----------
 
 async function loadChannels() {
@@ -67,13 +144,20 @@ async function loadChannels() {
 
     renderProgress(data);
 
-    const channels = [...data.channels]
-        .sort((a, b) => nameCollator.compare(a.name, b.name));
+    const channels = data.channels;
 
-    // skip re-rendering when nothing changed between polls
+    // skip re-rendering when nothing changed between polls, a rescrape can change names and upload dates
     const changed =
         channels.length !== state.channels.length
-        || channels.some((channel, i) => channel.channelId !== state.channels[i].channelId);
+        || channels.some((channel, i) => {
+            const previous = state.channels[i];
+
+            return channel.channelId !== previous.channelId
+                || channel.name !== previous.name
+                || channel.iconUrl !== previous.iconUrl
+                || channel.lastUploadAt !== previous.lastUploadAt
+                || channel.tags.join("\n") !== previous.tags.join("\n");
+        });
 
     if (changed) {
         state.channels = channels;
@@ -159,14 +243,17 @@ function renderTags() {
         "d-none", state.selectedTags.size === 0 && state.search === "");
 }
 
+// search and categories first, then the chosen order
 function filteredChannels() {
 
     const search = normalize(state.search.trim());
 
-    return state.channels.filter(channel =>
-        // a channel must have every selected category
-        [...state.selectedTags].every(tag => channel.tags.includes(tag))
-        && (search === "" || normalize(channel.name).includes(search)));
+    return state.channels
+        .filter(channel =>
+            // a channel must have every selected category
+            [...state.selectedTags].every(tag => channel.tags.includes(tag))
+            && (search === "" || normalize(channel.name).includes(search)))
+        .sort(compareChannels);
 }
 
 function renderChannels() {
@@ -188,6 +275,16 @@ function renderChannels() {
             `)
             .join("");
 
+        const time = uploadTime(channel);
+
+        const upload = time === null
+            ? ""
+            : `
+                <div class="small text-body-secondary mb-2" title="${escapeHtml(dateFormat.format(time))}">
+                    Paskutinis įkėlimas: <time datetime="${escapeHtml(channel.lastUploadAt)}">${escapeHtml(formatRelative(time))}</time>
+                </div>
+            `;
+
         html += `
         <div class="col">
             <div class="card channel-card">
@@ -202,7 +299,8 @@ function renderChannels() {
 
                     <div class="min-w-0 flex-grow-1">
                         <a href="${url}" target="_blank" rel="noopener"
-                           class="channel-name mb-2">${escapeHtml(channel.name)}</a>
+                           class="channel-name mb-1">${escapeHtml(channel.name)}</a>
+                        ${upload}
                         <div class="d-flex flex-wrap gap-1">${tags}</div>
                     </div>
                 </div>
@@ -260,6 +358,16 @@ document.addEventListener("click", event => {
 document.getElementById("search").addEventListener("input", event => {
     state.search = event.target.value;
     renderTags();
+    renderChannels();
+});
+
+const sortSelect = document.getElementById("sort");
+
+sortSelect.value = state.sort;
+
+sortSelect.addEventListener("change", event => {
+    state.sort = SORTS.includes(event.target.value) ? event.target.value : "name";
+    saveSort(state.sort);
     renderChannels();
 });
 

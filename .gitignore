@@ -39,6 +39,11 @@ ScaffoldingReadMe.txt
 # dotenv environment variables file
 .env
 
+# local SQLite database, see README
+*.db
+*.db-shm
+*.db-wal
+
 # Others
 ~$*
 *~

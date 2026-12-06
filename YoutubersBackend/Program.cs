@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -8,12 +11,16 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using YoutubersBackend.Logging;
+using YoutubersBackend.Models;
 using YoutubersBackend.Services;
 
 namespace YoutubersBackend;
 
 public class Program
 {
+    private const int MaxTags = 20;
+    private const int MaxTagLength = 40;
+
     public static void Main(string[] args)
     {
         var builder = WebApplication.CreateSlimBuilder(args);
@@ -23,10 +30,11 @@ public class Program
         builder.Services.AddSingleton(logStore);
         builder.Logging.AddProvider(new InMemoryLoggerProvider(logStore));
 
-        // HTTP client for Google Sheets calls
+        // HTTP client for the one-time Google Sheets import
         builder.Services.AddHttpClient();
 
         // Application services
+        builder.Services.AddSingleton<ChannelStore>();
         builder.Services.AddSingleton<GoogleSheetsService>();
         builder.Services.AddSingleton<YoutubeScraperService>();
         builder.Services.AddSingleton<ChannelCacheService>();
@@ -150,19 +158,169 @@ public class Program
 
             logger.LogInformation("Manual channel refresh triggered by admin");
 
+            StartRefresh(cache, logger);
+
+            return Results.Accepted(value: new { status = "Started" });
+        });
+
+        // -------------------------
+        // Channel management, the database is the source of the channel list
+        // -------------------------
+
+        var channels = admin.MapGroup("/channels").AddEndpointFilter(async (context, next) =>
+        {
+            try
+            {
+                return await next(context);
+            }
+            // unwritable or corrupt database file, missing schema script and the like
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<Program>>();
+
+                logger.LogError(ex, "Channel database request failed");
+
+                return Results.Json(new { error = "Duomenų bazė nepasiekiama" }, statusCode: 503);
+            }
+        });
+
+        channels.MapGet("", (ChannelCacheService cache) =>
+        {
+            return Results.Ok(cache.GetAdminChannels());
+        });
+
+        // the channel is given by its id, its @handle or a youtube.com address of either, see ChannelInput
+        channels.MapPost("", async (ChannelRequest request, ChannelStore store, ChannelCacheService cache,
+            YoutubeScraperService scraper, HttpContext context, ILogger<Program> logger) =>
+        {
+            if (!ChannelInput.TryParse(request.ChannelId, out var channelId, out var handle))
+                return Results.Json(new { error = "Netinkamas kanalas: įveskite kanalo ID (UC…, 24 simboliai) arba @žymę" }, statusCode: 400);
+
+            if (ValidateTags(request.Tags) is { } tagsError)
+                return tagsError;
+
+            if (handle != null)
+            {
+                try
+                {
+                    // opens the channel page in a browser, takes a few seconds
+                    channelId = await scraper.ResolveHandleAsync(handle, context.RequestAborted);
+                }
+                catch (OpenQA.Selenium.WebDriverException ex)
+                {
+                    logger.LogError(ex, "Looking up channel @{Handle} failed", handle);
+
+                    return Results.Json(new { error = "Nepavyko pasiekti YouTube, bandykite vėliau" }, statusCode: 502);
+                }
+
+                if (channelId == null)
+                    return Results.Json(new { error = $"Kanalas @{handle} nerastas" }, statusCode: 404);
+
+                logger.LogInformation("Channel @{Handle} is {ChannelId}", handle, channelId);
+            }
+
+            var entry = new ChannelEntry(channelId!, ChannelEntry.NormalizeTags(request.Tags));
+
+            if (!await store.AddAsync(entry))
+                return Results.Json(new { error = "Toks kanalas jau yra" }, statusCode: 409);
+
+            cache.AddChannel(entry);
+
+            logger.LogInformation("Channel {ChannelId} added by admin", entry.ChannelId);
+
+            // shows up publicly once scraped, takes a few seconds
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    await cache.RefreshAsync();
+                    await cache.ScrapeChannelAsync(entry.ChannelId);
                 }
                 catch (Exception ex)
                 {
-                    logger.LogError(ex, "Manual channel refresh failed");
+                    logger.LogError(ex, "Scraping new channel {ChannelId} failed", entry.ChannelId);
                 }
             });
 
-            return Results.Accepted(value: new { status = "Started" });
+            return Results.Created($"/api/admin/channels/{entry.ChannelId}", entry);
+        });
+
+        channels.MapPut("/{channelId}", async (string channelId, ChannelRequest request, ChannelStore store, ChannelCacheService cache, ILogger<Program> logger) =>
+        {
+            if (!ChannelStore.IsValidChannelId(channelId))
+                return Results.Json(new { error = "Netinkamas kanalo ID" }, statusCode: 400);
+
+            if (ValidateTags(request.Tags) is { } tagsError)
+                return tagsError;
+
+            var entry = new ChannelEntry(channelId, ChannelEntry.NormalizeTags(request.Tags));
+
+            if (!await store.UpdateTagsAsync(entry))
+                return Results.Json(new { error = "Kanalas nerastas" }, statusCode: 404);
+
+            cache.SetTags(entry);
+
+            logger.LogInformation("Tags of channel {ChannelId} changed by admin", channelId);
+
+            return Results.Ok(entry);
+        });
+
+        channels.MapDelete("/{channelId}", async (string channelId, ChannelStore store, ChannelCacheService cache, ILogger<Program> logger) =>
+        {
+            if (!ChannelStore.IsValidChannelId(channelId))
+                return Results.Json(new { error = "Netinkamas kanalo ID" }, statusCode: 400);
+
+            if (!await store.DeleteAsync(channelId))
+                return Results.Json(new { error = "Kanalas nerastas" }, statusCode: 404);
+
+            cache.RemoveChannel(channelId);
+
+            logger.LogInformation("Channel {ChannelId} deleted by admin", channelId);
+
+            return Results.NoContent();
+        });
+
+        // one-time migration from the old Google Sheet, channels already in the database are left as they are
+        channels.MapPost("/import", async (GoogleSheetsService sheets, ChannelStore store, ChannelCacheService cache, ILogger<Program> logger) =>
+        {
+            if (!sheets.IsConfigured)
+                return Results.Json(new { error = "Nenustatytas GoogleSheets:CsvUrl" }, statusCode: 400);
+
+            List<ChannelEntry> entries;
+            List<string> invalidIds;
+
+            try
+            {
+                (entries, invalidIds) = await sheets.GetChannelEntriesAsync();
+            }
+            catch (Exception ex) when (ex is HttpRequestException or CsvHelper.CsvHelperException)
+            {
+                logger.LogError(ex, "Reading the Google Sheet failed");
+
+                return Results.Json(new { error = "Nepavyko nuskaityti Google Sheets" }, statusCode: 502);
+            }
+
+            var imported = await store.ImportAsync(entries);
+
+            foreach (var invalidId in invalidIds)
+                logger.LogWarning("Google Sheet row with invalid channel id {ChannelId} skipped", invalidId);
+
+            logger.LogInformation(
+                "Imported {Imported} channels from Google Sheets, {Existing} were already in the database",
+                imported, entries.Count - imported);
+
+            // the new channels need a scrape before they show up
+            var refreshStarted = imported > 0 && !cache.IsRefreshing;
+
+            if (refreshStarted)
+                StartRefresh(cache, logger);
+
+            return Results.Ok(new
+            {
+                imported,
+                existing = entries.Count - imported,
+                invalidIds,
+                refreshStarted
+            });
         });
 
         admin.MapGet("/logs", (InMemoryLogStore logs, long? afterId) =>
@@ -178,6 +336,35 @@ public class Program
         });
 
         app.Run();
+    }
+
+    private static void StartRefresh(ChannelCacheService cache, ILogger logger)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await cache.RefreshAsync();
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Manual channel refresh failed");
+            }
+        });
+    }
+
+    // null when fine
+    private static IResult? ValidateTags(string[]? tags)
+    {
+        var normalized = ChannelEntry.NormalizeTags(tags);
+
+        if (normalized.Length > MaxTags)
+            return Results.Json(new { error = $"Per daug žymų, daugiausiai {MaxTags}" }, statusCode: 400);
+
+        if (normalized.Any(tag => tag.Length > MaxTagLength))
+            return Results.Json(new { error = $"Žyma per ilga, daugiausiai {MaxTagLength} simbolių" }, statusCode: 400);
+
+        return null;
     }
 
     // already the real client address when the request came through the frontend, see UseForwardedHeaders
@@ -200,4 +387,6 @@ public class Program
             value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             IPAddress.Parse);
     }
+
+    private sealed record ChannelRequest(string? ChannelId, string[]? Tags);
 }

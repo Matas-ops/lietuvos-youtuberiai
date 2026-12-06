@@ -19,6 +19,9 @@ public class Program
     private const string SecureAdminCookie = "__Host-admin_session";
     private const string AdminCookie = "admin_session";
 
+    // channel edits are tiny, anything bigger is not from the admin page
+    private const int MaxAdminBodyBytes = 16 * 1024;
+
     // scripts and styles only from files, nothing inline, so injected markup can't run code
     private const string ContentSecurityPolicy =
         "default-src 'self'; " +
@@ -149,6 +152,23 @@ public class Program
         app.MapPost("/api/admin/refresh", (HttpContext context, IHttpClientFactory factory) =>
             ForwardAdminAsync(context, factory, HttpMethod.Post, "/api/admin/refresh"));
 
+        app.MapGet("/api/admin/channels", (HttpContext context, IHttpClientFactory factory) =>
+            ForwardAdminAsync(context, factory, HttpMethod.Get, "/api/admin/channels"));
+
+        app.MapPost("/api/admin/channels", (HttpContext context, IHttpClientFactory factory) =>
+            ForwardAdminAsync(context, factory, HttpMethod.Post, "/api/admin/channels", withBody: true));
+
+        app.MapPut("/api/admin/channels/{channelId}", (HttpContext context, IHttpClientFactory factory, string channelId) =>
+            ForwardAdminAsync(context, factory, HttpMethod.Put,
+                $"/api/admin/channels/{Uri.EscapeDataString(channelId)}", withBody: true));
+
+        app.MapDelete("/api/admin/channels/{channelId}", (HttpContext context, IHttpClientFactory factory, string channelId) =>
+            ForwardAdminAsync(context, factory, HttpMethod.Delete,
+                $"/api/admin/channels/{Uri.EscapeDataString(channelId)}"));
+
+        app.MapPost("/api/admin/channels/import", (HttpContext context, IHttpClientFactory factory) =>
+            ForwardAdminAsync(context, factory, HttpMethod.Post, "/api/admin/channels/import"));
+
         app.MapPost("/api/admin/logout", async (HttpContext context, IHttpClientFactory factory) =>
         {
             var result = await ForwardAdminAsync(context, factory, HttpMethod.Post, "/api/admin/logout");
@@ -198,12 +218,23 @@ public class Program
         HttpContext context,
         IHttpClientFactory factory,
         HttpMethod method,
-        string pathAndQuery)
+        string pathAndQuery,
+        bool withBody = false)
     {
+        if (withBody && context.Request.ContentLength > MaxAdminBodyBytes)
+            return Results.Json(new { error = "Užklausa per didelė" }, statusCode: 413);
+
         using var request = new HttpRequestMessage(method, $"{BackendUrl()}{pathAndQuery}");
 
         if (context.Request.Cookies.TryGetValue(AdminCookieName(context.Request), out var token))
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        if (withBody)
+        {
+            // JSON from the admin page, streamed through as is, the backend validates it
+            request.Content = new StreamContent(context.Request.Body);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        }
 
         using var response = await factory.CreateClient().SendAsync(request);
 

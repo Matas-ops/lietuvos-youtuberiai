@@ -108,6 +108,59 @@
             </div>
         </div>
 
+        <div class="card shadow-sm mb-4">
+            <div class="card-header bg-body d-flex flex-wrap align-items-center gap-2">
+                <h2 class="h6 mb-0 me-auto">Kanalų sąrašas</h2>
+
+                <input id="channelSearch" type="search" class="form-control form-control-sm w-auto"
+                       placeholder="Ieškoti kanalo..." aria-label="Ieškoti kanalo">
+
+                <button id="importButton" type="button" class="btn btn-outline-secondary btn-sm">
+                    Importuoti iš Google Sheets
+                </button>
+            </div>
+
+            <div class="card-body border-bottom">
+                <form id="addChannelForm" class="row g-2 align-items-end" autocomplete="off">
+                    <div class="col-12 col-md-4">
+                        <label for="newChannelId" class="form-label small mb-1">Kanalo ID arba @žymė</label>
+                        <input id="newChannelId" type="text" class="form-control form-control-sm font-monospace"
+                               placeholder="UCxxxxxxxxxxxxxxxxxxxxxx arba @Ieva_yt" maxlength="200" required>
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                        <label for="newChannelTags" class="form-label small mb-1">Žymos, atskirtos kableliais</label>
+                        <input id="newChannelTags" type="text" class="form-control form-control-sm"
+                               placeholder="žaidimai, minecraft">
+                    </div>
+
+                    <div class="col-12 col-md-2">
+                        <button id="addChannelButton" type="submit" class="btn btn-accent btn-sm w-100">Pridėti</button>
+                    </div>
+                </form>
+
+                <div id="channelMessage" class="small mt-2 d-none"></div>
+            </div>
+
+            <div class="channel-table-wrap">
+                <table class="table table-sm table-hover align-middle mb-0">
+                    <thead>
+                    <tr>
+                        <th class="channel-col-icon"></th>
+                        <th>Kanalas</th>
+                        <th>Žymos</th>
+                        <th class="text-end"></th>
+                    </tr>
+                    </thead>
+                    <tbody id="channelTable"></tbody>
+                </table>
+            </div>
+
+            <div class="card-footer bg-body small text-body-secondary">
+                <span id="channelCount">–</span>
+            </div>
+        </div>
+
         <div class="card shadow-sm">
             <div class="card-header bg-body d-flex flex-wrap align-items-center gap-2">
                 <h2 class="h6 mb-0 me-auto">Serverio žurnalas</h2>

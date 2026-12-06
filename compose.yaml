@@ -13,6 +13,11 @@
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       # the client address in X-Forwarded-For is only taken from the frontend
       TRUSTED_PROXIES: 172.30.10.11
+      # SQLite database with the channel list, see README
+      ConnectionStrings__Channels: Data Source=/data/youtubers.db
+    volumes:
+      # the database survives rebuilds and restarts
+      - backend_data:/data
 
   frontend:
     build:
@@ -63,5 +68,6 @@ networks:
           ip_range: 172.30.10.128/25
 
 volumes:
+  backend_data:
   caddy_data:
   caddy_config:

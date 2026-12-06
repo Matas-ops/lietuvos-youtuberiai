@@ -1,13 +1,25 @@
 const LEVELS = { Trace: 0, Debug: 1, Information: 2, Warning: 3, Error: 4, Critical: 5 };
 const LEVEL_LABELS = { Trace: "TRACE", Debug: "DEBUG", Information: "INFO", Warning: "WARN", Error: "ERROR", Critical: "CRIT" };
 const MAX_LOGS = 2000;
+const CHANNEL_ID_REGEX = /^UC[A-Za-z0-9_-]{22}$/;
+// @handle or a youtube.com address, the backend checks the details and looks up the channel id
+const CHANNEL_HANDLE_REGEX = /^@\S{3,30}$/;
+const CHANNEL_URL_REGEX = /(^|[/.])youtube\.com\//i;
+// a newly added channel is scraped within this time, its name and icon are polled for until then
+const NEW_CHANNEL_POLL_MS = 60000;
 
 const state = {
     lastLogId: 0,
     logs: [],
     statusTimer: null,
-    logTimer: null
+    logTimer: null,
+    channels: [],
+    editingChannelId: null,
+    wasRefreshing: false,
+    pollChannelsUntil: 0
 };
+
+const nameCollator = new Intl.Collator("lt", { sensitivity: "base" });
 
 const $ = id => document.getElementById(id);
 
@@ -22,6 +34,18 @@ function escapeHtml(value) {
         .replaceAll(">", "&gt;")
         .replaceAll('"', "&quot;")
         .replaceAll("'", "&#39;");
+}
+
+function parseTags(value) {
+    return value
+        .split(",")
+        .map(tag => tag.trim())
+        .filter(tag => tag !== "");
+}
+
+function showMessage(element, ok, text) {
+    element.className = `small mt-2 ${ok ? "text-success" : "text-danger"}`;
+    element.textContent = text;
 }
 
 function isSecureContextForLogin() {
@@ -76,6 +100,7 @@ function showDashboard() {
     $("logout").classList.remove("d-none");
 
     startPolling();
+    loadChannels();
 }
 
 // ---------- login ----------
@@ -136,6 +161,10 @@ $("logout").addEventListener("click", async () => {
     state.logs = [];
     $("logView").innerHTML = "";
 
+    state.channels = [];
+    state.editingChannelId = null;
+    $("channelTable").innerHTML = "";
+
     showLogin();
 });
 
@@ -174,6 +203,12 @@ async function loadStatus() {
 
     $("refreshButton").disabled = data.isRefreshing;
 
+    // names and icons come in while scraping, and once more when it's done
+    if (data.isRefreshing || state.wasRefreshing || Date.now() < state.pollChannelsUntil)
+        loadChannels();
+
+    state.wasRefreshing = data.isRefreshing;
+
     $("refreshProgress").classList.toggle("d-none", !data.isRefreshing);
     $("refreshProgress").querySelector(".progress-bar").style.width =
         `${total > 0 ? Math.round(scraped / total * 100) : 0}%`;
@@ -199,6 +234,292 @@ $("refreshButton").addEventListener("click", async () => {
 
     clearTimeout(state.statusTimer);
     loadStatus();
+});
+
+// ---------- channels ----------
+
+async function loadChannels() {
+
+    let response, body;
+
+    try {
+        ({ response, body } = await api("/api/admin/channels"));
+    } catch {
+        return;
+    }
+
+    if (!response.ok || !Array.isArray(body)) {
+        showMessage($("channelMessage"), false, body?.error ?? `Nepavyko gauti kanalų (${response.status})`);
+        return;
+    }
+
+    state.channels = body;
+
+    // re-rendering would throw away the tags being edited, it's rendered after save or cancel
+    if (state.editingChannelId === null)
+        renderChannels();
+}
+
+function channelVisible(channel) {
+    const search = $("channelSearch").value.trim().toLowerCase();
+
+    return search === ""
+        || channel.channelId.toLowerCase().includes(search)
+        || (channel.name ?? "").toLowerCase().includes(search)
+        || channel.tags.some(tag => tag.toLowerCase().includes(search));
+}
+
+function renderChannels() {
+
+    // not scraped yet first, so newly added channels are easy to spot
+    const visible = state.channels
+        .filter(channelVisible)
+        .sort((a, b) =>
+            (a.name === null) !== (b.name === null)
+                ? (a.name === null ? -1 : 1)
+                : nameCollator.compare(a.name ?? a.channelId, b.name ?? b.channelId));
+
+    $("channelTable").innerHTML = visible
+        .map(channel => {
+            const id = escapeHtml(channel.channelId);
+            const url = `https://www.youtube.com/channel/${encodeURIComponent(channel.channelId)}`;
+            const editing = channel.channelId === state.editingChannelId;
+
+            const icon = channel.iconUrl
+                ? `<img src="${escapeHtml(channel.iconUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" class="channel-admin-icon">`
+                : `<span class="channel-admin-icon"></span>`;
+
+            const name = channel.name !== null
+                ? `<div class="fw-semibold">${escapeHtml(channel.name)}</div>`
+                : `<div class="fst-italic text-body-secondary">Dar nenuskaitytas</div>`;
+
+            const tags = editing
+                ? `<input type="text" class="form-control form-control-sm" data-role="tags"
+                          value="${escapeHtml(channel.tags.join(", "))}" aria-label="Žymos">`
+                : channel.tags.map(tag => `<span class="channel-tag">${escapeHtml(tag)}</span>`).join(" ");
+
+            const actions = editing
+                ? `<button type="button" class="btn btn-accent btn-sm" data-action="save">Išsaugoti</button>
+                   <button type="button" class="btn btn-outline-secondary btn-sm" data-action="cancel">Atšaukti</button>`
+                : `<button type="button" class="btn btn-outline-secondary btn-sm" data-action="edit">Redaguoti</button>
+                   <button type="button" class="btn btn-outline-danger btn-sm" data-action="delete">Ištrinti</button>`;
+
+            return `
+                <tr data-id="${id}">
+                    <td>${icon}</td>
+                    <td>
+                        ${name}
+                        <a href="${url}" target="_blank" rel="noopener" class="channel-admin-id">${id}</a>
+                    </td>
+                    <td>${tags}</td>
+                    <td class="text-end text-nowrap">${actions}</td>
+                </tr>
+            `;
+        })
+        .join("");
+
+    $("channelCount").textContent =
+        `Kanalai: ${visible.length} iš ${state.channels.length}`;
+
+    if (state.editingChannelId !== null) {
+        const input = $("channelTable").querySelector('[data-role="tags"]');
+
+        input?.focus();
+        input?.setSelectionRange(input.value.length, input.value.length);
+    }
+}
+
+function editChannel(channelId) {
+    state.editingChannelId = channelId;
+    renderChannels();
+}
+
+async function saveChannelTags(row) {
+
+    const channelId = row.dataset.id;
+    const tags = parseTags(row.querySelector('[data-role="tags"]').value);
+
+    row.querySelectorAll("button").forEach(button => button.disabled = true);
+
+    try {
+        const { response, body } = await api(`/api/admin/channels/${encodeURIComponent(channelId)}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tags })
+        });
+
+        if (!response.ok) {
+            showMessage($("channelMessage"), false, body?.error ?? `Nepavyko išsaugoti (${response.status})`);
+            row.querySelectorAll("button").forEach(button => button.disabled = false);
+            return;
+        }
+
+        const channel = state.channels.find(channel => channel.channelId === channelId);
+
+        if (channel)
+            channel.tags = body.tags;
+
+        showMessage($("channelMessage"), true, "Žymos išsaugotos");
+    } catch {
+        return;
+    }
+
+    state.editingChannelId = null;
+    renderChannels();
+}
+
+async function deleteChannel(channelId) {
+
+    const channel = state.channels.find(channel => channel.channelId === channelId);
+
+    if (!confirm(`Ištrinti kanalą „${channel?.name ?? channelId}“?`))
+        return;
+
+    try {
+        const { response, body } = await api(`/api/admin/channels/${encodeURIComponent(channelId)}`, {
+            method: "DELETE"
+        });
+
+        if (!response.ok && response.status !== 404) {
+            showMessage($("channelMessage"), false, body?.error ?? `Nepavyko ištrinti (${response.status})`);
+            return;
+        }
+
+        showMessage($("channelMessage"), true, "Kanalas ištrintas");
+    } catch {
+        return;
+    }
+
+    state.channels = state.channels.filter(channel => channel.channelId !== channelId);
+    renderChannels();
+    loadStatus();
+}
+
+$("channelTable").addEventListener("click", event => {
+
+    const button = event.target.closest("button[data-action]");
+
+    if (!button)
+        return;
+
+    const row = button.closest("tr");
+
+    switch (button.dataset.action) {
+        case "edit":
+            editChannel(row.dataset.id);
+            break;
+        case "cancel":
+            state.editingChannelId = null;
+            renderChannels();
+            break;
+        case "save":
+            saveChannelTags(row);
+            break;
+        case "delete":
+            deleteChannel(row.dataset.id);
+            break;
+    }
+});
+
+$("channelTable").addEventListener("keydown", event => {
+
+    if (event.target.dataset.role !== "tags")
+        return;
+
+    if (event.key === "Enter") {
+        event.preventDefault();
+        saveChannelTags(event.target.closest("tr"));
+    } else if (event.key === "Escape") {
+        state.editingChannelId = null;
+        renderChannels();
+    }
+});
+
+$("channelSearch").addEventListener("input", renderChannels);
+
+$("addChannelForm").addEventListener("submit", async event => {
+    event.preventDefault();
+
+    const message = $("channelMessage");
+    const channelId = $("newChannelId").value.trim();
+    const isHandle = !CHANNEL_ID_REGEX.test(channelId);
+
+    if (isHandle && !CHANNEL_HANDLE_REGEX.test(channelId) && !CHANNEL_URL_REGEX.test(channelId)) {
+        showMessage(message, false, "Įveskite kanalo ID (UC…, 24 simboliai) arba @žymę, pvz. @Ieva_yt");
+        $("newChannelId").focus();
+        return;
+    }
+
+    const button = $("addChannelButton");
+    const buttonText = button.textContent;
+
+    button.disabled = true;
+
+    // looking up a @handle opens the channel page on the backend, takes a few seconds
+    if (isHandle)
+        button.textContent = "Ieškoma…";
+
+    try {
+        const { response, body } = await api("/api/admin/channels", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ channelId, tags: parseTags($("newChannelTags").value) })
+        });
+
+        if (!response.ok) {
+            showMessage(message, false, body?.error ?? `Nepavyko pridėti (${response.status})`);
+            return;
+        }
+
+        showMessage(message, true, isHandle
+            ? `Kanalas pridėtas (${body?.channelId ?? "?"}), pavadinimas ir paveikslėlis atsiras jį nuskaičius`
+            : "Kanalas pridėtas, pavadinimas ir paveikslėlis atsiras jį nuskaičius");
+
+        $("newChannelId").value = "";
+        $("newChannelTags").value = "";
+
+        state.pollChannelsUntil = Date.now() + NEW_CHANNEL_POLL_MS;
+
+        await loadChannels();
+    } catch {
+    } finally {
+        button.disabled = false;
+        button.textContent = buttonText;
+    }
+});
+
+$("importButton").addEventListener("click", async () => {
+
+    if (!confirm("Importuoti kanalus iš Google Sheets? Jau esantys kanalai nebus pakeisti."))
+        return;
+
+    const message = $("channelMessage");
+
+    $("importButton").disabled = true;
+
+    try {
+        const { response, body } = await api("/api/admin/channels/import", { method: "POST" });
+
+        if (!response.ok) {
+            showMessage(message, false, body?.error ?? `Importuoti nepavyko (${response.status})`);
+            return;
+        }
+
+        let text = `Importuota kanalų: ${body.imported}, jau buvo: ${body.existing}`;
+
+        if (body.invalidIds.length > 0)
+            text += `. Praleisti netinkami ID: ${body.invalidIds.join(", ")}`;
+
+        showMessage(message, body.invalidIds.length === 0, text);
+
+        await loadChannels();
+
+        clearTimeout(state.statusTimer);
+        loadStatus();
+    } catch {
+    } finally {
+        $("importButton").disabled = false;
+    }
 });
 
 // ---------- logs ----------

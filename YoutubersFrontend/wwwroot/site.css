@@ -213,6 +213,46 @@ body {
     color: var(--bs-emphasis-color);
 }
 
+.channel-table-wrap {
+    max-height: 60vh;
+    overflow-y: auto;
+}
+
+.channel-table-wrap thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    font-size: .75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .03em;
+    color: var(--bs-secondary-color);
+}
+
+.channel-col-icon {
+    width: 48px;
+}
+
+.channel-admin-icon {
+    display: block;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    object-fit: cover;
+    background: var(--bs-secondary-bg);
+}
+
+.channel-admin-id {
+    font-family: var(--bs-font-monospace);
+    font-size: .75rem;
+    color: var(--bs-secondary-color);
+    text-decoration: none;
+}
+
+.channel-admin-id:hover {
+    color: var(--yt-accent);
+}
+
 .log-view {
     height: 60vh;
     overflow-y: auto;
