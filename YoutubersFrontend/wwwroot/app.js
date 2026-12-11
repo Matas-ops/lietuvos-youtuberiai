@@ -119,6 +119,92 @@ function compareChannels(a, b) {
     return (state.sort === "upload" ? timeB - timeA : timeA - timeB) || byName;
 }
 
+// ---------- YouTuber of the day ----------
+
+// the day turns at midnight in Lithuania for everyone, wherever the visitor is
+const dayFormat =
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Vilnius", year: "numeric", month: "2-digit", day: "2-digit" });
+
+// "2026-12-11"
+function todayKey() {
+    return dayFormat.format(new Date());
+}
+
+// FNV-1a, 32 bit: small, stable and the same in every browser
+function hash32(text) {
+    let hash = 0x811c9dc5;
+
+    for (let i = 0; i < text.length; i++) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193);
+    }
+
+    return hash >>> 0;
+}
+
+// every channel gets a score from the date and its id, the highest wins.
+// Same pick for everyone on the same day, whatever order the list comes in,
+// and adding or removing another channel only changes the pick if that channel is the winner
+function dailyChannel(channels, day) {
+
+    let best = null;
+    let bestScore = -1;
+
+    for (const channel of channels) {
+        const score = hash32(`${day}|${channel.channelId}`);
+
+        if (score > bestScore || (score === bestScore && channel.channelId < best.channelId)) {
+            best = channel;
+            bestScore = score;
+        }
+    }
+
+    return best;
+}
+
+let dailyPickDay = null;
+
+function renderDailyPick() {
+
+    const section =
+        document.getElementById("dailyPick");
+
+    dailyPickDay = todayKey();
+
+    const channel =
+        dailyChannel(state.channels, dailyPickDay);
+
+    if (!channel) {
+        section.innerHTML = "";
+        section.classList.add("d-none");
+        return;
+    }
+
+    const url =
+        `https://www.youtube.com/channel/${encodeURIComponent(channel.channelId)}`;
+
+    section.innerHTML = `
+        <a href="${url}" target="_blank" rel="noopener" class="daily-pick-link">
+            <img src="${escapeHtml(channel.iconUrl)}"
+                 alt=""
+                 referrerpolicy="no-referrer"
+                 class="daily-pick-avatar">
+            <span class="min-w-0">
+                <span id="dailyPickTitle" class="daily-pick-label">Dienos YouTuberis</span>
+                <span class="daily-pick-name">${escapeHtml(channel.name)}</span>
+            </span>
+        </a>
+    `;
+
+    section.classList.remove("d-none");
+}
+
+// a page left open overnight moves on to the next day's pick
+setInterval(() => {
+    if (state.channels.length > 0 && todayKey() !== dailyPickDay)
+        renderDailyPick();
+}, 60 * 1000);
+
 // ---------- data ----------
 
 async function loadChannels() {
@@ -161,6 +247,7 @@ async function loadChannels() {
 
     if (changed) {
         state.channels = channels;
+        renderDailyPick();
         renderTags();
         renderChannels();
     } else if (state.channels.length === 0) {
