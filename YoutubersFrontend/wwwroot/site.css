@@ -178,6 +178,58 @@ body {
     color: #fff;
 }
 
+/* ---------- YouTuber of the day ---------- */
+
+.daily-pick-link {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 18px;
+    border-radius: var(--bs-border-radius-lg);
+    border: 1px solid var(--bs-border-color);
+    border-left: 4px solid var(--yt-accent);
+    background: var(--bs-body-bg);
+    color: var(--bs-body-color);
+    text-decoration: none;
+    transition: transform .12s ease, box-shadow .12s ease, border-color .12s ease;
+}
+
+.daily-pick-link:hover {
+    transform: translateY(-2px);
+    border-color: var(--yt-accent);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .12);
+}
+
+.daily-pick-avatar {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex-shrink: 0;
+    background: var(--bs-secondary-bg);
+}
+
+.daily-pick-label {
+    display: block;
+    font-size: .8rem;
+    font-weight: 600;
+    color: var(--yt-accent);
+}
+
+.daily-pick-name {
+    display: block;
+    font-size: 1.25rem;
+    font-weight: 600;
+    color: var(--bs-emphasis-color);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.daily-pick-link:hover .daily-pick-name {
+    color: var(--yt-accent);
+}
+
 /* ---------- admin ---------- */
 
 .btn-accent {
